@@ -385,19 +385,28 @@ class Core(CorePluginBase):
         else:
             return True
 
-    def get_labels(self, id):
-        lbl = ''
+    @staticmethod
+    def _get_core_plugin(plugin_name):
+        try:
+            return component.get("CorePlugin." + plugin_name)
+        except KeyError:
+            return component.get("CorePlugin." + plugin_name.lower())
 
+    def get_labels(self, id):
         try:
             if self.config['labelplus']:
-                lbl = component.get("CorePlugin.LabelPlus").get_torrent_label_name(id)
+                lbl = self._get_core_plugin("LabelPlus").get_torrent_label_name(id)
             else:
-                lbl = component.get("CorePlugin.Label")._status_get_label(id)
+                status = component.get("CorePluginManager").get_status(id, ["label"])
+                if "label" in status:
+                    lbl = status["label"]
+                else:
+                    lbl = self._get_core_plugin("Label")._status_get_label(id)
         except Exception as e:
             log.warning("get_labels(): problem obtaining torrent {} labels: {}".format(id, e))
-            lbl = ''
+            return None
 
-        if type(lbl) is str and lbl:
+        if isinstance(lbl, str) and lbl:
             return [lbl]
         else:
             return []  # TODO: mherz' tote94 fix sets default to ["none"] as opposed to empty arr - why, do we want that?  to be able to create rules for 'none' label?
@@ -421,6 +430,8 @@ class Core(CorePluginBase):
         if label_rules:
             # if torrent has labels check them
             labels = self.get_labels(id)
+            if labels is None:
+                return None
 
             for label in labels:
                 if label in label_rules:
@@ -509,17 +520,21 @@ class Core(CorePluginBase):
                         break
 
             # check if labels in exempted label list if Label(Plus) plugin is enabled
-            if exemp_labels and labels_enabled and not ignored:
+            if (exemp_labels or label_rules) and labels_enabled and not ignored:
                 # if torrent has labels check them
                 labels = self.get_labels(i)
 
-                for label, ex_label in (
-                    (l, ex_l) for l in labels for ex_l in exemp_labels
-                ):
-                    if (label.find(ex_label.lower()) != -1):
-                        log.debug("periodic_scan(): Found exempted label: [%s]" % (ex_label))
-                        ignored = True
-                        break
+                if labels is None:
+                    log.warning("periodic_scan(): unable to determine labels for [%s], exempting torrent", i)
+                    ignored = True
+                elif exemp_labels:
+                    for label, ex_label in (
+                        (l, ex_l) for l in labels for ex_l in exemp_labels
+                    ):
+                        if (label.find(ex_label.lower()) != -1):
+                            log.debug("periodic_scan(): Found exempted label: [%s]" % (ex_label))
+                            ignored = True
+                            break
 
             # if torrent tracker or label in exemption list, or torrent ignored
             # insert in the ignored torrents list
@@ -568,6 +583,9 @@ class Core(CorePluginBase):
             )
 
             specific_rules = self.get_torrent_rules(i, t, tracker_rules, label_rules)
+            if specific_rules is None:
+                log.warning("periodic_scan(): unable to determine label rules for [%s], skipping torrent", i)
+                continue
 
             remove_cond = False  # if torrent should be removed or paused
 
